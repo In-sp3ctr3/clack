@@ -20,6 +20,15 @@ Run the core checks:
 swift run ClackCoreChecks
 ```
 
+Run repository hygiene checks before release-sensitive work:
+
+```sh
+./scripts/check_repo_hygiene.sh --working-tree
+./scripts/check_secrets.sh
+./scripts/check_file_sizes.sh
+./scripts/test_release_hygiene.sh
+```
+
 Build a local app bundle:
 
 ```sh
@@ -107,9 +116,9 @@ Commit guidelines:
 
 ## Testing
 
-Run `swift run ClackCoreChecks` before opening a pull request. For app or packaging changes, also run `./scripts/build_app.sh`. For release changes, run `./scripts/package_dmg.sh` when practical.
+Run `swift run ClackCoreChecks` before opening a pull request. For app or packaging changes, also run `./scripts/build_app.sh`. For release changes, run `./scripts/package_dmg.sh` when practical and use `./scripts/export_source.sh` for source archives.
 
-The repository hygiene workflow also verifies that required project files are present and that merge conflict markers are not committed.
+The repository hygiene workflow also verifies that required project files are present, merge conflict markers are not committed, generated or local artifacts are not tracked, and Swift files stay below the project size limit.
 
 ## Documentation
 
@@ -119,7 +128,12 @@ Update docs in the same pull request when behavior changes. In particular:
 - Update `CHANGELOG.md` for notable user-facing changes.
 - Update `docs/PRIVACY_MODEL.md` for storage, metadata, diagnostics, or clipboard handling changes.
 - Update `docs/RELEASE_PROCESS.md` for packaging, signing, notarization, or distribution changes.
+- Update `docs/ENGINEERING_STANDARDS.md` when repository hygiene, source export, or privacy gates change.
 
 ## Security and Privacy
 
 Clipboard tools can expose sensitive data if handled carelessly. Treat privacy bugs as security bugs. See [SECURITY.md](SECURITY.md) for reporting instructions.
+
+Clack scans text locally before storing it when auto-redaction is enabled. Images and screenshots are not OCR-redacted in V1, so do not use real screenshots or image-based secrets in tests, fixtures, or issue reports.
+
+See [docs/ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md) for source-size, privacy, hygiene, and export standards.

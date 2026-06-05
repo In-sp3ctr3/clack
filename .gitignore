@@ -1,5 +1,6 @@
 # macOS
 .DS_Store
+__MACOSX/
 
 # Xcode
 DerivedData/
@@ -28,7 +29,6 @@ coverage/
 # Environment files
 .env
 .env.*
-!.env.example
 
 # Logs
 *.log
@@ -36,3 +36,6 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Local generated source exports
+*.zip

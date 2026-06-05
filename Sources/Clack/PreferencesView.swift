@@ -7,6 +7,7 @@ struct PreferencesView: View {
 
   @ObservedObject var preferences: ClackPreferences
   @ObservedObject var store: ClipboardHistoryStore
+  @ObservedObject var runtimeStatus: ClackRuntimeStatus
 
   @StateObject private var launchAtLoginController = LaunchAtLoginController()
   @State private var selectedPane: PreferencesPane = .general
@@ -58,6 +59,12 @@ struct PreferencesView: View {
       generalPane
     case .storage:
       storagePane
+    case .privacy:
+      PrivacyPreferencesPane(
+        preferences: preferences,
+        store: store,
+        runtimeStatus: runtimeStatus
+      )
     case .appearance:
       appearancePane
     case .pins:
@@ -120,6 +127,13 @@ struct PreferencesView: View {
           kind: .delete,
           recording: $shortcutBeingRecorded
         )
+
+        if let warning = runtimeStatus.hotKeyRegistrationWarning {
+          Text(warning)
+            .font(.callout)
+            .foregroundStyle(.red)
+            .padding(.leading, 112)
+        }
       }
 
       PreferenceDivider()
@@ -139,26 +153,42 @@ struct PreferencesView: View {
 
       PreferenceDivider()
 
-      HStack(alignment: .top, spacing: 12) {
-        PreferenceLabel("Behavior")
-
-        VStack(alignment: .leading, spacing: 5) {
-          Toggle("Paste automatically", isOn: $preferences.pasteAutomatically)
-          Toggle("Paste without formatting", isOn: $preferences.pasteWithoutFormatting)
-
-          VStack(alignment: .leading, spacing: 2) {
-            ForEach(behaviorHelpLines, id: \.self) { line in
-              Text(line)
-            }
-          }
-          .font(.system(size: 10))
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-        .toggleStyle(.checkbox)
-      }
+      PasteBehaviorPreferencesSection(
+        preferences: preferences,
+        runtimeStatus: runtimeStatus
+      )
     }
     .preferencePaneWidth()
+  }
+
+  private var saveImagesBinding: Binding<Bool> {
+    Binding(
+      get: { preferences.saveImages },
+      set: { isEnabled in
+        guard isEnabled else {
+          preferences.saveImages = false
+          return
+        }
+
+        guard confirmImageHistoryEnable() else {
+          preferences.saveImages = false
+          return
+        }
+
+        preferences.saveImages = true
+      }
+    )
+  }
+
+  private func confirmImageHistoryEnable() -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "Enable image history?"
+    alert.informativeText =
+      "Images and screenshots may contain sensitive visual information. Clack stores image data locally and does not OCR-redact images in this version."
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: "Enable Images")
+    alert.addButton(withTitle: "Cancel")
+    return alert.runModal() == .alertFirstButtonReturn
   }
 
   private var storagePane: some View {
@@ -168,10 +198,10 @@ struct PreferencesView: View {
 
         VStack(alignment: .leading, spacing: 6) {
           Toggle("Files", isOn: $preferences.saveFiles)
-          Toggle("Images", isOn: $preferences.saveImages)
+          Toggle("Images", isOn: saveImagesBinding)
           Toggle("Text", isOn: $preferences.saveText)
 
-          Text("Change what types of copied content should be stored.")
+          Text("Images and screenshots are stored as image data. Clack does not OCR-redact images in this version.")
             .font(.callout)
             .foregroundStyle(.secondary)
         }
@@ -234,18 +264,18 @@ struct PreferencesView: View {
           title: "Image height",
           value: Binding(
             get: { preferences.imageHeight },
-            set: { preferences.imageHeight = max(24, min(160, $0)) }
+            set: { preferences.imageHeight = ClackPreferences.clampedImageHeight($0) }
           ),
-          range: 24...160,
+          range: ClackPreferences.minimumImageHeight...ClackPreferences.maximumImageHeight,
           step: 4
         )
         NumberRow(
           title: "Preview delay",
           value: Binding(
             get: { preferences.previewDelayMilliseconds },
-            set: { preferences.previewDelayMilliseconds = max(0, min(5_000, $0)) }
+            set: { preferences.previewDelayMilliseconds = ClackPreferences.clampedPreviewDelayMilliseconds($0) }
           ),
-          range: 0...5_000,
+          range: ClackPreferences.minimumPreviewDelayMilliseconds...ClackPreferences.maximumPreviewDelayMilliseconds,
           step: 100
         )
         PreferencePickerRow("Highlight matches", selection: $preferences.highlightStyle, values: HighlightStyle.allCases)
@@ -400,35 +430,6 @@ struct PreferencesView: View {
     "public.utf8-plain-text"
   }
 
-  private var behaviorHelpLines: [String] {
-    switch (preferences.pasteAutomatically, preferences.pasteWithoutFormatting) {
-    case (false, false):
-      [
-        "Select with ⌘ pressed to copy item.",
-        "Select with ⌥ pressed to copy and paste item.",
-        "Select with ⇧⌘ pressed to copy, clear formatting, and paste item."
-      ]
-    case (true, false):
-      [
-        "Select with ⌥ pressed to copy item.",
-        "Select with ⌘ pressed to copy and paste item.",
-        "Select with ⇧⌘ pressed to copy, clear formatting, and paste item."
-      ]
-    case (false, true):
-      [
-        "Select with ⌘ pressed to copy item.",
-        "Select with ⇧⌥ pressed to copy and paste item.",
-        "Select with ⌥ pressed to copy, clear formatting, and paste item."
-      ]
-    case (true, true):
-      [
-        "Select with ⌥ pressed to copy item.",
-        "Select with ⇧⌘ pressed to copy and paste item.",
-        "Select with ⌘ pressed to copy, clear formatting, and paste item."
-      ]
-    }
-  }
-
   private func openReleasesPage() {
     guard let url = URL(string: "https://github.com/In-sp3ctr3/clack/releases") else {
       return
@@ -456,6 +457,7 @@ struct PreferencesView: View {
 private enum PreferencesPane: String, CaseIterable, Identifiable {
   case general
   case storage
+  case privacy
   case appearance
   case pins
   case ignore
@@ -467,6 +469,7 @@ private enum PreferencesPane: String, CaseIterable, Identifiable {
     switch self {
     case .general: "General"
     case .storage: "Storage"
+    case .privacy: "Privacy"
     case .appearance: "Appearance"
     case .pins: "Pins"
     case .ignore: "Ignore"
@@ -478,6 +481,7 @@ private enum PreferencesPane: String, CaseIterable, Identifiable {
     switch self {
     case .general: "gearshape"
     case .storage: "externaldrive"
+    case .privacy: "shield"
     case .appearance: "paintpalette"
     case .pins: "pin.circle"
     case .ignore: "nosign"
@@ -526,13 +530,13 @@ private struct PreferencePaneButton: View {
     Button(action: action) {
       VStack(spacing: 6) {
         Image(systemName: pane.symbol)
-          .font(.system(size: 30, weight: .regular))
+          .font(.system(size: 26, weight: .regular))
         Text(pane.title)
           .font(.system(size: 13))
           .lineLimit(1)
       }
       .foregroundStyle(isSelected ? .blue : .secondary)
-      .frame(width: 92, height: 82)
+      .frame(width: 82, height: 82)
       .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
       .background(
         Group {
@@ -546,7 +550,7 @@ private struct PreferencePaneButton: View {
       )
     }
     .buttonStyle(.plain)
-    .frame(width: 92, height: 82)
+    .frame(width: 82, height: 82)
     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityLabel(pane.title)
     .accessibilityValue(isSelected ? "Selected" : "Not selected")
@@ -555,14 +559,14 @@ private struct PreferencePaneButton: View {
   }
 }
 
-private struct PreferenceDivider: View {
+struct PreferenceDivider: View {
   var body: some View {
     Divider()
       .padding(.vertical, 1)
   }
 }
 
-private struct PreferenceLabel: View {
+struct PreferenceLabel: View {
   let title: String
 
   init(_ title: String) {
@@ -575,7 +579,7 @@ private struct PreferenceLabel: View {
   }
 }
 
-private struct PreferencePickerRow<Value: RawRepresentable & CaseIterable & Hashable & Identifiable>: View where
+struct PreferencePickerRow<Value: RawRepresentable & CaseIterable & Hashable & Identifiable>: View where
   Value.RawValue == String,
   Value.AllCases: RandomAccessCollection,
   Value.AllCases.Element == Value
@@ -606,7 +610,7 @@ private struct PreferencePickerRow<Value: RawRepresentable & CaseIterable & Hash
   }
 }
 
-private struct NumberRow: View {
+struct NumberRow: View {
   let title: String
   @Binding var value: Int
   let range: ClosedRange<Int>
@@ -856,10 +860,10 @@ private struct PinnedTableRow: View {
     HStack(spacing: 0) {
       Text("⌘\(min(index + 1, 9))")
         .frame(width: 96, alignment: .leading)
-      Text(item.preview)
+      Text(ClipboardDisplayPolicy.safePreview(for: item))
         .frame(width: 270, alignment: .leading)
         .lineLimit(1)
-      Text(item.detailText)
+      Text(ClipboardDisplayPolicy.safeDetailText(for: item))
         .frame(maxWidth: .infinity, alignment: .leading)
         .lineLimit(1)
     }
@@ -868,7 +872,7 @@ private struct PinnedTableRow: View {
     .frame(height: 34)
     .background(rowColor)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(item.preview)
+    .accessibilityLabel(ClipboardDisplayPolicy.safePreview(for: item))
     .accessibilityValue("Pinned item, Command \(min(index + 1, 9))")
   }
 
@@ -1045,7 +1049,7 @@ private struct ListEditor: View {
   }
 }
 
-private extension View {
+extension View {
   func preferencePaneWidth() -> some View {
     frame(maxWidth: 590, alignment: .topLeading)
   }

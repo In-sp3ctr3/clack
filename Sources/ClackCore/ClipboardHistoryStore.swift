@@ -1,6 +1,33 @@
 import Combine
 import Foundation
 
+public struct RedactionHistoryScanSummary: Equatable, Sendable {
+  public var scannedCount: Int
+  public var changedCount: Int
+  public var skippedCount: Int
+  public var backupURL: URL?
+
+  public init(
+    scannedCount: Int,
+    changedCount: Int,
+    skippedCount: Int,
+    backupURL: URL? = nil
+  ) {
+    self.scannedCount = scannedCount
+    self.changedCount = changedCount
+    self.skippedCount = skippedCount
+    self.backupURL = backupURL
+  }
+
+  public var redactedCount: Int {
+    max(0, changedCount - skippedCount)
+  }
+}
+
+public enum ClipboardHistoryStoreError: Error, Equatable, Sendable {
+  case saveFailed(String)
+}
+
 @MainActor
 public final class ClipboardHistoryStore: ObservableObject {
   nonisolated public static let defaultLimit = 200
@@ -25,7 +52,12 @@ public final class ClipboardHistoryStore: ObservableObject {
 
     if loadSavedItems, let persistence {
       do {
-        self.items = try persistence.load()
+        let loadedItems = try persistence.load()
+        let normalizedItems = loadedItems.map(Self.normalizedLoadedItem)
+        self.items = normalizedItems
+        if normalizedItems != loadedItems {
+          try persistence.save(normalizedItems)
+        }
       } catch {
         self.items = []
         self.lastPersistenceError = error.localizedDescription
@@ -82,10 +114,12 @@ public final class ClipboardHistoryStore: ObservableObject {
     pasteboardTypes: [String] = [],
     fileURLs: [String] = [],
     richTextRepresentations: [ClipboardDataRepresentation] = [],
+    redactedContent: String? = nil,
     imageData: Data? = nil,
     imageContentType: String? = nil,
     imagePixelWidth: Int? = nil,
     imagePixelHeight: Int? = nil,
+    sensitivity: ClipboardSensitivity = .none,
     at date: Date = Date()
   ) -> ClipboardItem? {
     let incomingItem = ClipboardItem(
@@ -101,10 +135,12 @@ public final class ClipboardHistoryStore: ObservableObject {
       pasteboardTypes: pasteboardTypes,
       fileURLs: fileURLs,
       richTextRepresentations: richTextRepresentations,
+      redactedContent: redactedContent,
       imageData: imageData,
       imageContentType: imageContentType,
       imagePixelWidth: imagePixelWidth,
-      imagePixelHeight: imagePixelHeight
+      imagePixelHeight: imagePixelHeight,
+      sensitivity: sensitivity
     )
 
     return recordItem(incomingItem)
@@ -112,6 +148,8 @@ public final class ClipboardHistoryStore: ObservableObject {
 
   @discardableResult
   public func recordItem(_ incomingItem: ClipboardItem) -> ClipboardItem? {
+    let incomingItem = Self.normalizedLoadedItem(incomingItem)
+
     guard incomingItem.hasStorablePayload else {
       return nil
     }
@@ -121,9 +159,11 @@ public final class ClipboardHistoryStore: ObservableObject {
       existingItem.copyCount += 1
       existingItem.lastCopiedAt = incomingItem.lastCopiedAt
       existingItem.content = incomingItem.content
+      existingItem.redactedContent = incomingItem.redactedContent
       existingItem.pasteboardTypes = incomingItem.pasteboardTypes
       existingItem.sourceConfidence = incomingItem.sourceConfidence
       existingItem.sourceCapturedAt = incomingItem.sourceCapturedAt
+      existingItem.sensitivity = incomingItem.sensitivity
 
       if let sourceApp = incomingItem.sourceApp {
         existingItem.sourceApp = sourceApp
@@ -145,7 +185,12 @@ public final class ClipboardHistoryStore: ObservableObject {
         existingItem.richTextRepresentations = incomingItem.richTextRepresentations
       }
 
-      if incomingItem.imageData != nil {
+      if incomingItem.kind == .file {
+        existingItem.imageData = nil
+        existingItem.imageContentType = nil
+        existingItem.imagePixelWidth = nil
+        existingItem.imagePixelHeight = nil
+      } else if incomingItem.imageData != nil {
         existingItem.imageData = incomingItem.imageData
         existingItem.imageContentType = incomingItem.imageContentType
         existingItem.imagePixelWidth = incomingItem.imagePixelWidth
@@ -212,6 +257,96 @@ public final class ClipboardHistoryStore: ObservableObject {
     save()
   }
 
+  @discardableResult
+  public func redactSensitiveHistory(
+    processor: SensitiveClipboardProcessor,
+    at date: Date = Date()
+  ) -> Int {
+    (try? scanAndRedactSensitiveHistory(processor: processor, at: date).changedCount) ?? 0
+  }
+
+  @discardableResult
+  public func scanAndRedactSensitiveHistory(
+    processor: SensitiveClipboardProcessor,
+    at date: Date = Date(),
+    backupFileName: String? = nil
+  ) throws -> RedactionHistoryScanSummary {
+    var processedItems: [ClipboardItem] = []
+    var changedCount = 0
+    var skippedCount = 0
+
+    for item in items {
+      let payload = SensitiveClipboardPayload(
+        kind: item.kind,
+        content: item.content,
+        fileURLs: item.fileURLs,
+        richTextRepresentations: item.richTextRepresentations,
+        redactedContent: item.redactedContent,
+        sensitivity: item.sensitivity
+      )
+
+      switch processor.process(payload: payload, observedAt: date) {
+      case let .store(processed):
+        var updatedItem = item
+        updatedItem.kind = processed.kind
+        updatedItem.content = processed.content
+        updatedItem.fileURLs = processed.fileURLs
+        updatedItem.richTextRepresentations = processed.richTextRepresentations
+        updatedItem.redactedContent = processed.redactedContent
+        updatedItem.sensitivity = processed.sensitivity
+
+        if updatedItem.kind == .file {
+          updatedItem.imageData = nil
+          updatedItem.imageContentType = nil
+          updatedItem.imagePixelWidth = nil
+          updatedItem.imagePixelHeight = nil
+        }
+
+        if updatedItem != item {
+          changedCount += 1
+        }
+
+        processedItems.append(updatedItem)
+      case .skip:
+        changedCount += 1
+        skippedCount += 1
+      }
+    }
+
+    guard changedCount > 0 else {
+      return RedactionHistoryScanSummary(
+        scannedCount: items.count,
+        changedCount: 0,
+        skippedCount: 0
+      )
+    }
+
+    let backupURL = try backupHistoryIfNeeded(fileName: backupFileName)
+    let originalItems = items
+    items = processedItems
+    sortItems()
+    trimToLimit()
+    let finalItems = items
+
+    if let persistence {
+      do {
+        try persistence.save(finalItems)
+        lastPersistenceError = nil
+      } catch {
+        items = originalItems
+        lastPersistenceError = error.localizedDescription
+        throw ClipboardHistoryStoreError.saveFailed(error.localizedDescription)
+      }
+    }
+
+    return RedactionHistoryScanSummary(
+      scannedCount: processedItems.count + skippedCount,
+      changedCount: changedCount,
+      skippedCount: skippedCount,
+      backupURL: backupURL
+    )
+  }
+
   public func item(withID itemID: ClipboardItem.ID) -> ClipboardItem? {
     items.first { $0.id == itemID }
   }
@@ -248,6 +383,18 @@ public final class ClipboardHistoryStore: ObservableObject {
     }
   }
 
+  private func backupHistoryIfNeeded(fileName: String?) throws -> URL? {
+    guard let fileName else {
+      return nil
+    }
+
+    guard let backupPersistence = persistence as? ClipboardHistoryBackupCreating else {
+      return nil
+    }
+
+    return try backupPersistence.createBackup(fileName: fileName)
+  }
+
   private func normalizedSource(_ sourceApp: String?) -> String? {
     let trimmedSource = sourceApp?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -256,5 +403,18 @@ public final class ClipboardHistoryStore: ObservableObject {
     }
 
     return trimmedSource
+  }
+
+  private static func normalizedLoadedItem(_ item: ClipboardItem) -> ClipboardItem {
+    guard item.kind == .file else {
+      return item
+    }
+
+    var normalized = item
+    normalized.imageData = nil
+    normalized.imageContentType = nil
+    normalized.imagePixelWidth = nil
+    normalized.imagePixelHeight = nil
+    return normalized
   }
 }

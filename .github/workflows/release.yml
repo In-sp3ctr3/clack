@@ -28,8 +28,21 @@ jobs:
           echo "BUILD_DATE=$build_date" >> "$GITHUB_ENV"
           echo "ASSET_NAME=$asset_name" >> "$GITHUB_ENV"
 
+      - name: Run release hygiene gates
+        run: |
+          ./scripts/check_repo_hygiene.sh --working-tree
+          ./scripts/check_secrets.sh
+          ./scripts/check_file_sizes.sh
+          ./scripts/test_release_hygiene.sh
+
       - name: Run core checks
         run: swift run ClackCoreChecks
+
+      - name: Export clean source archive
+        run: |
+          rm -rf .build DerivedData
+          ./scripts/export_source.sh "/tmp/${ASSET_NAME}-source.zip"
+          shasum -a 256 "/tmp/${ASSET_NAME}-source.zip" > "/tmp/${ASSET_NAME}-source.zip.sha256"
 
       - name: Build app bundle
         run: ./scripts/build_app.sh
@@ -69,6 +82,8 @@ jobs:
             ".build/apple/${ASSET_NAME}.dmg.sha256" \
             ".build/apple/${ASSET_NAME}.zip" \
             ".build/apple/${ASSET_NAME}.zip.sha256" \
+            "/tmp/${ASSET_NAME}-source.zip" \
+            "/tmp/${ASSET_NAME}-source.zip.sha256" \
             --prerelease \
             --latest=false \
             --title "Clack ${GITHUB_REF_NAME} (${BUILD_DATE})" \
