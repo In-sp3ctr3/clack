@@ -6,6 +6,7 @@ This folder holds project documentation that is more detailed than the top-level
 
 - [Privacy model](PRIVACY_MODEL.md): what Clack stores, what stays local, and which privacy areas need review before stable releases.
 - [Release process](RELEASE_PROCESS.md): versioning, packaging, GitHub Releases, Homebrew, signing, and notarization notes.
+- [Engineering standards](ENGINEERING_STANDARDS.md): source-size, privacy, hygiene, and source-export standards.
 - [Roadmap](ROADMAP.md): current alpha scope, next UI work, distribution plans, and later ideas.
 
 ## Maintenance

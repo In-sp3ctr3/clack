@@ -4,6 +4,8 @@ import Foundation
 
 final class GlobalHotKeyController {
   private let onOpen: @MainActor () -> Void
+  private let onRegistrationFailed: @MainActor (ClackKeyboardShortcut, OSStatus) -> Void
+  private let onRegistrationSucceeded: @MainActor (ClackKeyboardShortcut) -> Void
 
   private var eventHandler: EventHandlerRef?
   private var openHotKey: EventHotKeyRef?
@@ -11,9 +13,13 @@ final class GlobalHotKeyController {
 
   init(
     shortcut: ClackKeyboardShortcut,
+    onRegistrationFailed: @escaping @MainActor (ClackKeyboardShortcut, OSStatus) -> Void = { _, _ in },
+    onRegistrationSucceeded: @escaping @MainActor (ClackKeyboardShortcut) -> Void = { _ in },
     onOpen: @escaping @MainActor () -> Void
   ) {
     self.shortcut = shortcut
+    self.onRegistrationFailed = onRegistrationFailed
+    self.onRegistrationSucceeded = onRegistrationSucceeded
     self.onOpen = onOpen
   }
 
@@ -92,6 +98,13 @@ final class GlobalHotKeyController {
 
     if status != noErr {
       openHotKey = nil
+      Task { @MainActor [onRegistrationFailed] in
+        onRegistrationFailed(shortcut, status)
+      }
+    } else {
+      Task { @MainActor [onRegistrationSucceeded] in
+        onRegistrationSucceeded(shortcut)
+      }
     }
   }
 

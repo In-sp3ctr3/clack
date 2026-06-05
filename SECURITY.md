@@ -34,6 +34,7 @@ Please include:
 - Clipboard history being written somewhere undocumented.
 - Sensitive entries being exposed in logs, crash reports, screenshots, telemetry, or tests.
 - Incorrect handling of passwords, tokens, keys, or private user data.
+- False negatives or false positives in auto-redaction when the report involves real sensitive data.
 - Any permission behavior that surprises the user.
 
 ## Disclosure Expectations
@@ -43,3 +44,5 @@ The maintainer will acknowledge reports as soon as possible, investigate in good
 ## Privacy-Sensitive Logs and Artifacts
 
 Do not attach raw `history.json`, crash logs, screenshots, or recordings if they contain private clipboard content. Redact secrets and replace sensitive values with safe examples before sharing.
+
+If a redaction issue involves real credentials or private data, report it privately and include a synthetic reproduction when possible. Do not paste real tokens, passwords, private keys, customer data, or raw clipboard history into public issues.

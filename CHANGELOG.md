@@ -4,7 +4,7 @@ All notable changes to Clack will be documented in this file.
 
 This project follows a simple versioned changelog format inspired by Keep a Changelog.
 
-## Unreleased
+## 1.0.0 - 2026-06-05
 
 ### Added
 
@@ -23,6 +23,11 @@ This project follows a simple versioned changelog format inspired by Keep a Chan
 - Added confidence-based source app metadata.
 - Added configurable shortcuts for opening Clack, pinning items, and deleting items.
 - Added a compact row-anchored hover preview for clipboard content and metadata.
+- Added local auto-redaction for likely secrets before clipboard content is persisted.
+- Added redaction categories, redacted-only storage policy, redaction badges, and stored-history scanning.
+- Added repository hygiene, clean source export, and high-confidence secret scan scripts.
+- Added safe previews for sensitive originals and Copy Redacted/Paste Redacted actions for text clips.
+- Added audited source archive checks and Swift source-size enforcement.
 
 ### Changed
 
@@ -31,9 +36,14 @@ This project follows a simple versioned changelog format inspired by Keep a Chan
 - Improved accessibility labels and hints across the menu bar, popover, and preferences.
 - Refined the clipboard menu header, footer, image rows, and keyboard shortcuts.
 - Refined preferences layout, tab switching, hit targets, pins table, and ignore list panels.
+- Sensitive rich text is stored as sanitized plain text when redaction is applied.
+- Image history is off by default because images and screenshots are not OCR-redacted in V1.
+- File URL clips no longer keep Finder image preview data.
 
 ### Fixed
 
 - Fixed stale hover preview popovers remaining visible after pointer movement.
-- Fixed Finder image-file copies showing only file names instead of image previews.
 - Fixed preference panes clipping their toolbar or bottom content at the default window size.
+- Fixed preview delay and image height preference clamp mismatches.
+- Fixed silent automatic paste permission failures by surfacing Accessibility permission guidance.
+- Fixed silent global hotkey registration failures by surfacing shortcut registration warnings.

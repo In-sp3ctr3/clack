@@ -1,12 +1,12 @@
 import AppKit
 import ClackCore
-import UniformTypeIdentifiers
 
 @MainActor
 final class PasteboardMonitor {
   private let pasteboard: NSPasteboard
   private let store: ClipboardHistoryStore
   private let preferences: ClackPreferences
+  private let redactionEngine: RedactionEngine
   private let sourceTracker = ApplicationActivityTracker()
   private var timer: Timer?
   private var lastChangeCount: Int
@@ -15,11 +15,13 @@ final class PasteboardMonitor {
   init(
     store: ClipboardHistoryStore,
     preferences: ClackPreferences,
-    pasteboard: NSPasteboard = .general
+    pasteboard: NSPasteboard = .general,
+    redactionEngine: RedactionEngine = RedactionEngine()
   ) {
     self.store = store
     self.preferences = preferences
     self.pasteboard = pasteboard
+    self.redactionEngine = redactionEngine
     self.lastChangeCount = pasteboard.changeCount
   }
 
@@ -92,21 +94,27 @@ final class PasteboardMonitor {
       return
     }
 
+    guard let processedPayload = processSensitiveContent(payload: payload, observedAt: observedAt) else {
+      return
+    }
+
     store.recordItem(
-      kind: payload.kind,
-      content: payload.content,
+      kind: processedPayload.kind,
+      content: processedPayload.content,
       sourceApp: source.appName,
       sourceBundleIdentifier: source.bundleIdentifier,
       sourceProcessIdentifier: source.processIdentifier,
       sourceConfidence: source.confidence,
       sourceCapturedAt: source.capturedAt,
       pasteboardTypes: pasteboardTypes,
-      fileURLs: payload.fileURLs,
-      richTextRepresentations: payload.richTextRepresentations,
-      imageData: payload.imageData,
-      imageContentType: payload.imageContentType,
-      imagePixelWidth: payload.imagePixelWidth,
-      imagePixelHeight: payload.imagePixelHeight,
+      fileURLs: processedPayload.fileURLs,
+      richTextRepresentations: processedPayload.richTextRepresentations,
+      redactedContent: processedPayload.redactedContent,
+      imageData: processedPayload.imageData,
+      imageContentType: processedPayload.imageContentType,
+      imagePixelWidth: processedPayload.imagePixelWidth,
+      imagePixelHeight: processedPayload.imagePixelHeight,
+      sensitivity: processedPayload.sensitivity,
       at: observedAt
     )
   }
@@ -128,8 +136,8 @@ final class PasteboardMonitor {
       return preferences.saveFiles ? filePayload : nil
     }
 
-    if let imagePayload = imagePayload() {
-      return preferences.saveImages ? imagePayload : nil
+    if preferences.saveImages, let imagePayload = imagePayload() {
+      return imagePayload
     }
 
     if let richTextPayload = richTextPayload() {
@@ -167,16 +175,10 @@ final class PasteboardMonitor {
     let fileNames = filePaths.map { path in
       URL(fileURLWithPath: path).lastPathComponent
     }
-    let previewImage = preferences.saveImages ? imagePreview(for: filePaths) : nil
-
     return PasteboardPayload(
       kind: .file,
       content: fileNames.joined(separator: "\n"),
-      fileURLs: filePaths,
-      imageData: previewImage?.data,
-      imageContentType: previewImage?.contentType,
-      imagePixelWidth: previewImage?.pixelWidth,
-      imagePixelHeight: previewImage?.pixelHeight
+      fileURLs: filePaths
     )
   }
 
@@ -197,33 +199,6 @@ final class PasteboardMonitor {
       imagePixelWidth: encodedImage.pixelWidth,
       imagePixelHeight: encodedImage.pixelHeight
     )
-  }
-
-  private func imagePreview(for filePaths: [String]) -> EncodedImage? {
-    for filePath in filePaths {
-      let url = URL(fileURLWithPath: filePath)
-
-      guard isImageFile(url), let image = NSImage(contentsOf: url) else {
-        continue
-      }
-
-      if let encodedImage = encodedPNG(from: image) {
-        return encodedImage
-      }
-    }
-
-    return nil
-  }
-
-  private func isImageFile(_ url: URL) -> Bool {
-    guard
-      let type = UTType(filenameExtension: url.pathExtension),
-      type.conforms(to: .image)
-    else {
-      return false
-    }
-
-    return true
   }
 
   private func encodedPNG(from image: NSImage) -> EncodedImage? {
@@ -348,6 +323,39 @@ final class PasteboardMonitor {
       preferences.saveImages
     }
   }
+
+  private func processSensitiveContent(
+    payload: PasteboardPayload,
+    observedAt: Date
+  ) -> PasteboardPayload? {
+    let processor = SensitiveClipboardProcessor(
+      engine: redactionEngine,
+      policy: preferences.sensitiveContentPolicy,
+      redactRichTextAsPlainText: preferences.redactRichTextAsPlainText
+    )
+    let corePayload = SensitiveClipboardPayload(
+      kind: payload.kind,
+      content: payload.contentForRedactionBase,
+      fileURLs: payload.fileURLs,
+      richTextRepresentations: payload.richTextRepresentations,
+      redactedContent: payload.redactedContent,
+      sensitivity: payload.sensitivity
+    )
+
+    switch processor.process(payload: corePayload, observedAt: observedAt) {
+    case let .store(processed):
+      var result = payload
+      result.kind = processed.kind
+      result.content = processed.content
+      result.fileURLs = processed.fileURLs
+      result.richTextRepresentations = processed.richTextRepresentations
+      result.redactedContent = processed.redactedContent
+      result.sensitivity = processed.sensitivity
+      return result
+    case .skip:
+      return nil
+    }
+  }
 }
 
 @MainActor
@@ -455,18 +463,28 @@ private struct PasteboardPayload {
   var content: String
   var fileURLs: [String] = []
   var richTextRepresentations: [ClipboardDataRepresentation] = []
+  var redactedContent: String?
   var imageData: Data?
   var imageContentType: String?
   var imagePixelWidth: Int?
   var imagePixelHeight: Int?
+  var sensitivity: ClipboardSensitivity = .none
 
   var contentForIgnoring: String {
+    contentForRedaction
+  }
+
+  var contentForRedaction: String {
     switch kind {
     case .text, .richText, .image:
       content
     case .file:
       (fileURLs + [content]).joined(separator: "\n")
     }
+  }
+
+  var contentForRedactionBase: String {
+    content
   }
 }
 

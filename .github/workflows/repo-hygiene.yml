@@ -57,6 +57,18 @@ jobs:
             exit 1
           fi
 
+      - name: Check tracked repository hygiene
+        run: ./scripts/check_repo_hygiene.sh
+
+      - name: Check for high-confidence secret patterns
+        run: ./scripts/check_secrets.sh
+
+      - name: Check source file size cap
+        run: ./scripts/check_file_sizes.sh
+
+      - name: Test release hygiene scripts
+        run: ./scripts/test_release_hygiene.sh
+
   swift:
     name: Swift checks
     runs-on: macos-latest
@@ -70,6 +82,15 @@ jobs:
 
       - name: Build app
         run: swift build --configuration release
+
+      - name: Check tracked repository hygiene
+        run: ./scripts/check_repo_hygiene.sh
+
+      - name: Check for high-confidence secret patterns
+        run: ./scripts/check_secrets.sh
+
+      - name: Check source file size cap
+        run: ./scripts/check_file_sizes.sh
 
       - name: Package app
         run: BUILD_UNIVERSAL=0 ./scripts/build_app.sh

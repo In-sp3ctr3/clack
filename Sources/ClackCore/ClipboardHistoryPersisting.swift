@@ -5,6 +5,10 @@ public protocol ClipboardHistoryPersisting {
   func save(_ items: [ClipboardItem]) throws
 }
 
+public protocol ClipboardHistoryBackupCreating {
+  func createBackup(fileName: String) throws -> URL?
+}
+
 public final class InMemoryHistoryPersistence: ClipboardHistoryPersisting {
   private var loadedItems: [ClipboardItem]
 
@@ -67,5 +71,28 @@ public struct JSONHistoryPersistence: ClipboardHistoryPersisting {
 
     let data = try encoder.encode(items)
     try data.write(to: fileURL, options: [.atomic])
+  }
+}
+
+extension JSONHistoryPersistence: ClipboardHistoryBackupCreating {
+  public func createBackup(fileName: String) throws -> URL? {
+    guard fileManager.fileExists(atPath: fileURL.path) else {
+      return nil
+    }
+
+    let backupURL = fileURL
+      .deletingLastPathComponent()
+      .appendingPathComponent(fileName)
+    try fileManager.createDirectory(
+      at: backupURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+
+    if fileManager.fileExists(atPath: backupURL.path) {
+      try fileManager.removeItem(at: backupURL)
+    }
+
+    try fileManager.copyItem(at: fileURL, to: backupURL)
+    return backupURL
   }
 }

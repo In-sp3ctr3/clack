@@ -213,6 +213,10 @@ struct ClackPopoverView: View {
       onHover: { isHovering in
         handleHover(item: item, isHovering: isHovering)
       },
+      copyRedacted: redactedRestoreAction(for: item, pasteAfterRestore: false),
+      pasteRedacted: redactedRestoreAction(for: item, pasteAfterRestore: true),
+      copyOriginal: originalRestoreAction(for: item, pasteAfterRestore: false),
+      pasteOriginal: originalRestoreAction(for: item, pasteAfterRestore: true),
       onFrameChange: { rect in
         rowRects[item.id] = rect
       }
@@ -287,7 +291,8 @@ struct ClackPopoverView: View {
       case .copyCount:
         return lhs.copyCount > rhs.copyCount
       case .content:
-        return lhs.preview.localizedCaseInsensitiveCompare(rhs.preview) == .orderedAscending
+        return ClipboardDisplayPolicy.safePreview(for: lhs)
+          .localizedCaseInsensitiveCompare(ClipboardDisplayPolicy.safePreview(for: rhs)) == .orderedAscending
       }
     }
   }
@@ -325,6 +330,48 @@ struct ClackPopoverView: View {
     }
 
     actions.restore(selectedItem, restoreOptions(for: []))
+  }
+
+  private func redactedRestoreAction(
+    for item: ClipboardItem,
+    pasteAfterRestore: Bool
+  ) -> (() -> Void)? {
+    let resolver = ClipboardRestoreResolver(
+      enabledCategories: preferences.enabledRedactionCategories
+    )
+    guard resolver.canForceRedact(item) else {
+      return nil
+    }
+
+    return {
+      actions.restore(
+        item,
+        ClipboardRestoreOptions(
+          pasteAfterRestore: pasteAfterRestore,
+          plainTextOnly: true,
+          redactionMode: .forceRedacted
+        )
+      )
+    }
+  }
+
+  private func originalRestoreAction(
+    for item: ClipboardItem,
+    pasteAfterRestore: Bool
+  ) -> (() -> Void)? {
+    guard item.storesSensitiveOriginal else {
+      return nil
+    }
+
+    return {
+      actions.restore(
+        item,
+        ClipboardRestoreOptions(
+          pasteAfterRestore: pasteAfterRestore,
+          redactionMode: .requestOriginal
+        )
+      )
+    }
   }
 
   private func togglePinnedSelection() {
@@ -428,7 +475,9 @@ struct ClackPopoverView: View {
   private func schedulePreviewOpen(for itemID: ClipboardItem.ID) {
     previewOpenTask?.cancel()
 
-    let delay = UInt64(min(max(preferences.previewDelayMilliseconds, 0), 250)) * 1_000_000
+    let delay = UInt64(
+      ClackPreferences.clampedPreviewDelayMilliseconds(preferences.previewDelayMilliseconds)
+    ) * 1_000_000
     previewOpenTask = Task { @MainActor in
       if delay > 0 {
         try? await Task.sleep(nanoseconds: delay)
@@ -521,6 +570,10 @@ private struct CompactClipboardRow: View {
   let isSelected: Bool
   let restore: (NSEvent.ModifierFlags) -> Void
   let onHover: (Bool) -> Void
+  let copyRedacted: (() -> Void)?
+  let pasteRedacted: (() -> Void)?
+  let copyOriginal: (() -> Void)?
+  let pasteOriginal: (() -> Void)?
   let onFrameChange: (NSRect) -> Void
 
   var body: some View {
@@ -549,6 +602,10 @@ private struct CompactClipboardRow: View {
           Spacer(minLength: 0)
         }
 
+        if preferences.showRedactionBadges, item.sensitivity.isSensitive {
+          RedactionBadgeView(count: item.sensitivity.redactionCount)
+        }
+
         if let shortcutNumber {
           Text("⌘\(shortcutNumber)")
             .font(.system(size: 12))
@@ -566,10 +623,31 @@ private struct CompactClipboardRow: View {
     .buttonStyle(.plain)
     .onHover(perform: onHover)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(item.preview)
+    .accessibilityLabel(ClipboardDisplayPolicy.safePreview(for: item))
     .accessibilityValue(accessibilityValue)
     .accessibilityHint("Press Return to restore this item to the clipboard.")
     .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .contextMenu {
+      if let copyRedacted {
+        Button("Copy Redacted", action: copyRedacted)
+      }
+
+      if let pasteRedacted {
+        Button("Paste Redacted", action: pasteRedacted)
+      }
+
+      if (copyRedacted != nil || pasteRedacted != nil) && (copyOriginal != nil || pasteOriginal != nil) {
+        Divider()
+      }
+
+      if let copyOriginal {
+        Button("Copy Original", action: copyOriginal)
+      }
+
+      if let pasteOriginal {
+        Button("Paste Original", action: pasteOriginal)
+      }
+    }
   }
 
   private var rowHeight: CGFloat {
@@ -577,10 +655,14 @@ private struct CompactClipboardRow: View {
   }
 
   private var thumbnailSize: CGFloat {
-    min(max(CGFloat(preferences.imageHeight), 18), 64)
+    CGFloat(ClackPreferences.clampedImageHeight(preferences.imageHeight))
   }
 
   private var rowPreview: String {
+    if item.storesSensitiveOriginal {
+      return ClipboardDisplayPolicy.safePreview(for: item)
+    }
+
     let preview = preferences.showSpecialSymbols ? specialSymbolPreview : item.preview
     return preview.isEmpty ? item.kind.rawValue : preview
   }
@@ -699,6 +781,11 @@ private struct CompactClipboardRow: View {
       details.append("Selected")
     }
 
+    if item.sensitivity.isSensitive {
+      let summary = item.sensitivity.categoryDisplaySummary
+      details.append(summary.isEmpty ? "Redacted" : "Redacted: \(summary)")
+    }
+
     return details.joined(separator: ", ")
   }
 
@@ -744,6 +831,8 @@ private struct ImageRowThumbnail: View {
 
 private struct HoverDetailCard: View {
   let item: ClipboardItem
+  let pinShortcutDisplay: String
+  let deleteShortcutDisplay: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -761,9 +850,14 @@ private struct HoverDetailCard: View {
         DetailMetadataRow(title: "Number of copies", value: "\(item.copyCount)")
       }
 
+      if item.sensitivity.isSensitive {
+        RedactionDetailSummaryView(sensitivity: item.sensitivity)
+        .padding(.top, 10)
+      }
+
       VStack(alignment: .leading, spacing: 4) {
-        Text("Press ⌘P to \(item.isPinned ? "unpin" : "pin")")
-        Text("Press ⌘⌫ to delete")
+        Text("Press \(pinShortcutDisplay) to \(item.isPinned ? "unpin" : "pin")")
+        Text("Press \(deleteShortcutDisplay) to delete")
       }
       .font(.system(size: 12))
       .foregroundStyle(.secondary)
@@ -780,7 +874,7 @@ private struct HoverDetailCard: View {
   private var payloadPreview: some View {
     switch item.kind {
     case .text, .richText:
-      PreviewTextScrollView(text: item.content)
+      PreviewTextScrollView(text: ClipboardDisplayPolicy.safeDetailText(for: item))
       .background(Color(nsColor: .textBackgroundColor).opacity(0.58))
       .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
       .accessibilityLabel("Full clipboard content")
@@ -789,7 +883,7 @@ private struct HoverDetailCard: View {
         imagePreview
           .accessibilityLabel("Copied image file preview")
       } else {
-        PreviewTextScrollView(text: filePreviewText)
+        PreviewTextScrollView(text: ClipboardDisplayPolicy.safeDetailText(for: item))
         .background(Color(nsColor: .textBackgroundColor).opacity(0.58))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .accessibilityLabel("Copied files")
@@ -814,7 +908,7 @@ private struct HoverDetailCard: View {
         .background(Color(nsColor: .textBackgroundColor).opacity(0.58))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     } else {
-      PreviewTextScrollView(text: item.detailText)
+      PreviewTextScrollView(text: ClipboardDisplayPolicy.safeDetailText(for: item))
         .background(Color(nsColor: .textBackgroundColor).opacity(0.58))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
@@ -896,7 +990,13 @@ final class ClackPreviewPopoverController {
   private var currentItemID: ClipboardItem.ID?
   private var currentAnchorRect = NSRect.zero
 
-  func show(item: ClipboardItem, relativeTo rowRect: NSRect, of anchorView: NSView) {
+  func show(
+    item: ClipboardItem,
+    relativeTo rowRect: NSRect,
+    of anchorView: NSView,
+    pinShortcutDisplay: String,
+    deleteShortcutDisplay: String
+  ) {
     guard !rowRect.isEmpty else {
       return
     }
@@ -916,7 +1016,11 @@ final class ClackPreviewPopoverController {
     popover.behavior = .semitransient
     popover.contentSize = Self.previewSize
     popover.contentViewController = NSHostingController(
-      rootView: HoverDetailCard(item: item)
+      rootView: HoverDetailCard(
+        item: item,
+        pinShortcutDisplay: pinShortcutDisplay,
+        deleteShortcutDisplay: deleteShortcutDisplay
+      )
         .frame(width: Self.previewSize.width, height: Self.previewSize.height)
     )
 

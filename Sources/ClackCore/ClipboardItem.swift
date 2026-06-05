@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ClipboardItemKind: String, Codable, CaseIterable, Hashable, Identifiable {
+public enum ClipboardItemKind: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
   case text = "Text"
   case richText = "Formatted Text"
   case file = "File"
@@ -9,7 +9,7 @@ public enum ClipboardItemKind: String, Codable, CaseIterable, Hashable, Identifi
   public var id: String { rawValue }
 }
 
-public enum ClipboardSourceConfidence: String, Codable, CaseIterable, Hashable, Identifiable {
+public enum ClipboardSourceConfidence: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
   case frontmostApplication = "Frontmost app"
   case recentApplication = "Recently active app"
   case unknown = "Unknown"
@@ -17,7 +17,7 @@ public enum ClipboardSourceConfidence: String, Codable, CaseIterable, Hashable, 
   public var id: String { rawValue }
 }
 
-public struct ClipboardDataRepresentation: Codable, Hashable {
+public struct ClipboardDataRepresentation: Codable, Hashable, Sendable {
   public var type: String
   public var data: Data
 
@@ -27,7 +27,7 @@ public struct ClipboardDataRepresentation: Codable, Hashable {
   }
 }
 
-public struct ClipboardItem: Codable, Hashable, Identifiable {
+public struct ClipboardItem: Codable, Hashable, Identifiable, Sendable {
   public let id: UUID
   public var kind: ClipboardItemKind
   public var content: String
@@ -43,10 +43,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
   public var pasteboardTypes: [String]
   public var fileURLs: [String]
   public var richTextRepresentations: [ClipboardDataRepresentation]
+  public var redactedContent: String?
   public var imageData: Data?
   public var imageContentType: String?
   public var imagePixelWidth: Int?
   public var imagePixelHeight: Int?
+  public var sensitivity: ClipboardSensitivity
 
   public init(
     id: UUID = UUID(),
@@ -64,10 +66,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     pasteboardTypes: [String] = [],
     fileURLs: [String] = [],
     richTextRepresentations: [ClipboardDataRepresentation] = [],
+    redactedContent: String? = nil,
     imageData: Data? = nil,
     imageContentType: String? = nil,
     imagePixelWidth: Int? = nil,
-    imagePixelHeight: Int? = nil
+    imagePixelHeight: Int? = nil,
+    sensitivity: ClipboardSensitivity = .none
   ) {
     self.id = id
     self.kind = kind
@@ -84,10 +88,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     self.pasteboardTypes = Self.uniqueValues(pasteboardTypes)
     self.fileURLs = Self.uniqueValues(fileURLs)
     self.richTextRepresentations = Self.uniqueRepresentations(richTextRepresentations)
+    self.redactedContent = redactedContent
     self.imageData = imageData
     self.imageContentType = imageContentType
     self.imagePixelWidth = imagePixelWidth
     self.imagePixelHeight = imagePixelHeight
+    self.sensitivity = sensitivity
   }
 
   public var hasStorablePayload: Bool {
@@ -178,6 +184,10 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     return "\(imagePixelWidth)x\(imagePixelHeight)"
   }
 
+  public var storesSensitiveOriginal: Bool {
+    sensitivity.isSensitive && sensitivity.storagePolicy == .storeOriginal
+  }
+
   public func representsSameClipboardPayload(as other: ClipboardItem) -> Bool {
     guard kind == other.kind else {
       return false
@@ -202,10 +212,14 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
       return true
     }
 
+    let searchableContent = storesSensitiveOriginal
+      ? [redactedContent, "[Sensitive original stored]"].compactMap(\.self).joined(separator: " ")
+      : content
+    let searchableDetail = storesSensitiveOriginal ? sensitivity.categoryDisplaySummary : detailText
     let searchableValues = [
       kind.rawValue,
-      content,
-      detailText,
+      searchableContent,
+      searchableDetail,
       sourceApp,
       sourceBundleIdentifier,
       sourceConfidence.rawValue,
@@ -296,10 +310,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     case pasteboardTypes
     case fileURLs
     case richTextRepresentations
+    case redactedContent
     case imageData
     case imageContentType
     case imagePixelWidth
     case imagePixelHeight
+    case sensitivity
   }
 
   public init(from decoder: Decoder) throws {
@@ -324,10 +340,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     self.richTextRepresentations = Self.uniqueRepresentations(
       try container.decodeIfPresent([ClipboardDataRepresentation].self, forKey: .richTextRepresentations) ?? []
     )
+    self.redactedContent = try container.decodeIfPresent(String.self, forKey: .redactedContent)
     self.imageData = try container.decodeIfPresent(Data.self, forKey: .imageData)
     self.imageContentType = try container.decodeIfPresent(String.self, forKey: .imageContentType)
     self.imagePixelWidth = try container.decodeIfPresent(Int.self, forKey: .imagePixelWidth)
     self.imagePixelHeight = try container.decodeIfPresent(Int.self, forKey: .imagePixelHeight)
+    self.sensitivity = try container.decodeIfPresent(ClipboardSensitivity.self, forKey: .sensitivity) ?? .none
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -347,10 +365,12 @@ public struct ClipboardItem: Codable, Hashable, Identifiable {
     try container.encode(pasteboardTypes, forKey: .pasteboardTypes)
     try container.encode(fileURLs, forKey: .fileURLs)
     try container.encode(richTextRepresentations, forKey: .richTextRepresentations)
+    try container.encodeIfPresent(redactedContent, forKey: .redactedContent)
     try container.encodeIfPresent(imageData, forKey: .imageData)
     try container.encodeIfPresent(imageContentType, forKey: .imageContentType)
     try container.encodeIfPresent(imagePixelWidth, forKey: .imagePixelWidth)
     try container.encodeIfPresent(imagePixelHeight, forKey: .imagePixelHeight)
+    try container.encode(sensitivity, forKey: .sensitivity)
   }
 
   private static func uniqueRepresentations(

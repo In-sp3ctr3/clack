@@ -3,6 +3,7 @@ import ClackCore
 struct ClipboardRestoreOptions {
   var pasteAfterRestore = false
   var plainTextOnly = false
+  var redactionMode: ClipboardRedactionRestoreMode = .safeDefault
 }
 
 struct ClipboardActions {
